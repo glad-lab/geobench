@@ -53,10 +53,18 @@ class Generator:
         return self.tok.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True).strip()
 
 
-def iter_instances(datasets: List[str]):
+def iter_instances(datasets: List[str], subset: Optional[Path] = None):
+    """(dataset, category, target_idx, items, noun) for every manifest target.
+    With `subset` (manifests/subset200.json) only the lists in the subset."""
+    keys = None
+    if subset is not None:
+        from ..subset import subset_keys
+        keys = subset_keys(subset)
     for ds in datasets:
         man = load_manifest(ds)
         for cat, grp in man.groupby("category", sort=True):
+            if keys is not None and (ds, str(cat)) not in keys:
+                continue
             items = load_category(ds, cat)
             for _, r in grp.iterrows():
                 idx = int(r.target_idx)

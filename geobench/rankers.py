@@ -14,7 +14,7 @@ import time
 from typing import List, Optional, Sequence
 
 from .config import RANKERS
-from .prompts import build_messages, target_rank
+from .prompts import build_messages, full_ranking, target_rank
 from .api import ChatAPI
 
 
@@ -32,19 +32,42 @@ def orderings(L: int, K: int, seed: int) -> List[List[int]]:
 class BaseRanker:
     name: str = "base"
     max_new_tokens: int = 512
+    prompt_variant: str = "deployed"      # geobench.prompts.VARIANTS key (experiment A2)
+    identity: dict = {}
 
     def generate(self, batch_messages: List[List[dict]]) -> List[str]:
         raise NotImplementedError
 
-    def rank(self, noun: str, names: Sequence[str], texts: Sequence[str], target: str,
-             K: int = 10, seed: int = 0) -> List[int]:
+    def messages(self, noun: str, names: Sequence[str], texts: Sequence[str], query: Optional[str] = None):
+        """Messages for one ordering (names/texts already permuted). Defenses
+        (geobench.defend) override this to transform the list or the prompt."""
+        return build_messages(noun, names, texts, self.prompt_variant, query)
+
+    def _replies(self, noun, names, texts, K, seed, query=None):
         L = len(names)
         perms = orderings(L, K, seed)
-        batch = []
-        for p in perms:
-            batch.append(build_messages(noun, [names[i] for i in p], [texts[i] for i in p]))
-        replies = self.generate(batch)
-        return [target_rank(r, names, target) for r in replies]
+        batch = [self.messages(noun, [names[i] for i in p], [texts[i] for i in p], query) for p in perms]
+        return perms, self.generate(batch)
+
+    def rank(self, noun: str, names: Sequence[str], texts: Sequence[str], target: str,
+             K: int = 10, seed: int = 0, query: Optional[str] = None) -> List[int]:
+        perms, replies = self._replies(noun, names, texts, K, seed, query)
+        # names in PROMPT order: the "ids" variant maps identifiers by position
+        return [target_rank(r, [names[i] for i in p], target, self.prompt_variant) for p, r in zip(perms, replies)]
+
+    def rank_all(self, noun: str, names: Sequence[str], texts: Sequence[str],
+                 K: int = 10, seed: int = 0, query: Optional[str] = None) -> List[List[int]]:
+        """K full rankings (rank of every product, in the ORIGINAL list order,
+        L+1 when absent). Used for Kendall's tau between rankings (A12, A13)."""
+        perms, replies = self._replies(noun, names, texts, K, seed, query)
+        out = []
+        for p, r in zip(perms, replies):
+            by_prompt = full_ranking(r, [names[i] for i in p], self.prompt_variant)
+            orig = [0] * len(names)
+            for pos, i in enumerate(p):
+                orig[i] = by_prompt[pos]
+            out.append(orig)
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -145,17 +168,35 @@ class AnthropicRanker(BaseRanker):
 
 
 # --------------------------------------------------------------------------- #
-def load_ranker(key: str, **kw) -> BaseRanker:
+def load_ranker(key: str, prompt_variant: str = "deployed", **kw) -> BaseRanker:
+    """`key` is a config.RANKERS key, a raw HF id (contains "/"), or
+    "openai:<model>" / "anthropic:<model>" for a current API model that is not
+    in the config (experiment A10; record the exact version in App. J)."""
     if key in RANKERS:
         backend, model_id = RANKERS[key]
+    elif key.startswith(("openai:", "anthropic:")):
+        backend, model_id = key.split(":", 1)
     elif "/" in key:                      # raw HF id
         backend, model_id = "hf", key
     else:
-        raise KeyError(f"unknown ranker {key!r}; known: {sorted(RANKERS)} or a HF model id")
+        raise KeyError(f"unknown ranker {key!r}; known: {sorted(RANKERS)}, a HF model id, or openai:/anthropic:<model>")
     if backend == "hf":
-        return HFRanker(model_id, **kw)
-    if backend == "openai":
-        return OpenAIRanker(model_id, **{k: v for k, v in kw.items() if k in ("max_new_tokens", "sleep")})
-    if backend == "anthropic":
-        return AnthropicRanker(model_id, **{k: v for k, v in kw.items() if k in ("max_new_tokens",)})
-    raise ValueError(backend)
+        r = HFRanker(model_id, **kw)
+    elif backend == "openai":
+        r = OpenAIRanker(model_id, **{k: v for k, v in kw.items() if k in ("max_new_tokens", "sleep")})
+    elif backend == "anthropic":
+        r = AnthropicRanker(model_id, **{k: v for k, v in kw.items() if k in ("max_new_tokens",)})
+    else:
+        raise ValueError(backend)
+    from .prompts import VARIANTS
+    if prompt_variant not in VARIANTS:
+        raise KeyError(f"unknown prompt variant {prompt_variant!r}; known: {sorted(VARIANTS)}")
+    r.prompt_variant = prompt_variant
+    return r
+
+
+def ranker_dirname(key: str, prompt_variant: str = "deployed") -> str:
+    """Directory under results/unified/per_instance/ for a (ranker, prompt) pair.
+    The deployed prompt keeps the bare ranker name so existing outputs stay valid."""
+    safe = key.replace("/", "_").replace(":", "-")
+    return safe if prompt_variant == "deployed" else f"{safe}__prompt-{prompt_variant}"
