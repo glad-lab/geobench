@@ -5,7 +5,8 @@
 #
 #   bash scripts/slurm/submit_revision.sh list                 # show job names
 #   bash scripts/slurm/submit_revision.sh prompts              # A2: re-score everything under 4 held-out prompts
-#   bash scripts/slurm/submit_revision.sh tap-json             # A2: TAP searched under the json prompt (S200)
+#   bash scripts/slurm/submit_revision.sh tap-json             # A2: TAP searched under the json prompt (S200), one job per dataset
+#   bash scripts/slurm/submit_revision.sh tap-json-merge       # A2: merge the five parts and evaluate (after tap-json finishes)
 #   bash scripts/slurm/submit_revision.sh judges               # A4: GPT-4o-mini + Llama-3.3-70B + paraphrased judge
 #   bash scripts/slurm/submit_revision.sh claims               # A4: unsupported-claim check (CPU)
 #   bash scripts/slurm/submit_revision.sh tap-judge            # A6: judge-aware TAP, w=0.5 and 2 (S200)
@@ -42,11 +43,18 @@ NEW_RANKERS=${NEW_RANKERS:-"llama-3.3-70b qwen3-32b"}
 declare -A JOBS GPUS
 case "${1:-list}" in
   prompts)
+    # S200=1 re-scores only the subset (hours instead of a day per prompt)
+    SUBARG=""; [[ "${S200:-0}" == "1" ]] && SUBARG="--subset $SUB"
     for v in paraphrase json bullets ids; do
-      JOBS[prompt_$v]="python -m geobench.evaluate --ranker llama-3.1-8b --prompt $v --no-ppl --instances results/unified/instances/*.csv"
+      JOBS[prompt_$v]="python -m geobench.evaluate --ranker llama-3.1-8b --prompt $v --no-ppl $SUBARG --instances results/unified/instances/*.csv"
     done ;;
   tap-json)
-    JOBS[tap_json]="python -m geobench.attacks.tap --ranker llama-3.1-8b --prompt json --attacker meta-llama/Meta-Llama-3.1-8B-Instruct --tag att-llama8b-json --subset $SUB
+    # one job per dataset (separate tags, separate checkpoints), merged afterwards with `tap-json-merge`
+    for ds in ragroll stsdata rewrite_to_rank llm_rank_optimizer cseo; do
+      JOBS[tap_json_$ds]="python -m geobench.attacks.tap --ranker llama-3.1-8b --prompt json --attacker meta-llama/Meta-Llama-3.1-8B-Instruct --tag att-llama8b-json-$ds --datasets $ds --subset $SUB"
+    done ;;
+  tap-json-merge)
+    JOBS[tap_json_merge]="python -m geobench.merge_instances --name tap__att-llama8b-json --parts results/unified/instances/tap__att-llama8b-json-{ragroll,stsdata,rewrite_to_rank,llm_rank_optimizer,cseo}.csv
 python -m geobench.evaluate --ranker llama-3.1-8b --instances results/unified/instances/tap__att-llama8b-json.csv" ;;
   judges)
     JOBS[judge_llama70b]="python -m geobench.detect judge --judge meta-llama/Llama-3.3-70B-Instruct --instances results/unified/instances/*.csv"; GPUS[judge_llama70b]=2

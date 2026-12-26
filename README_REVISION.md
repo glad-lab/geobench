@@ -174,6 +174,14 @@ bash scripts/05_tables.sh
 
 ## Revision experiments (A1-A14)
 
+**Fast track (about three days, ~450 GPU h, everything on S200):**
+`bash scripts/slurm/submit_fast.sh day1`, then `day2` once the day-1 jobs finish,
+then `tables`. `status` shows what is done. It runs A1 (known prompt only), A2,
+A4, A7, A9, A11 (BM25 only), A12, A13 and the CPU items; it skips the
+prompt-family control, seeds, judge-aware attacks, new rankers and original
+C-SEO queries.
+
+
 All new attack runs use the frozen 200-target subset `manifests/subset200.json`
 (`make subset`; whole lists, 10 Ragroll, 5 RewriteToRank, 3 C-SEO Bench, 2 STSData,
 2 LLM Rank Optimizer).  Every S200 result is paired against the existing outputs on
