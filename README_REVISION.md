@@ -21,7 +21,21 @@ geobench/
   appendix.py        reproducibility appendix generated from code/config
   scan_failed_runs.py coverage per (method, dataset) + degenerate-run signatures
   attacks/           unified-schema runners: zero_shot.py, cseo_rewrite.py, tap.py
-scripts/             00_setup .. 05_tables, slurm/ templates, patch_branches.py
+  reanalysis.py      analyses from saved outputs: operating points, list-cluster bootstrap, weighting, diagnostics
+  --- revision experiments (A1-A14) ---
+  subset.py          the frozen 200-target subset S200 (whole lists) used by every new attack run
+  prompt_panel.py    A2  NRG under the deployed prompt and four held-out prompts
+  claims.py          A4  unsupported numbers / quotes / citations added by an edit (string matching)
+  diagnostics.py     A7  optimizer objective attainment and STS failure counts from raw outputs
+  budget.py          A9  TAP stopped after each tree level -> instance files; ranker passes per method
+  pipeline.py        A11 retrieve-then-rank (BM25 / BGE-M3 -> LLM), 20-item lists, sliding window
+  compete.py         A12 competing sellers: k competitors also use their edited texts
+  defend.py          A13 defenses applied to the whole list (filters, sanitization, spotlighting) + clean-ranking cost
+  cseo_queries.py    A5  C-SEO Bench lists rebuilt around their original queries (dataset "cseo_orig")
+  split.py           A14 dev / hidden-test split and release filter
+  plugin.py          A14 one-class interface for new methods -> unified instance file
+  leaderboard.py     A14 leaderboard tables from the saved outputs
+scripts/             00_setup .. 05_tables, slurm/ submitters, patch_branches.py, patch_branches_prompt.py (A1)
 tests/               offline tests (python -m pytest -q tests)
 ```
 
@@ -44,39 +58,44 @@ and writes `results/unified/per_instance/<ranker>/<method>.csv` with
 `r_before, r_after, ranks_before, ranks_after, nrg, success@0.1, promote@0.1,
 kvr, kvr_hits, kvr_orig, ppl_orig, ppl_adv, ppl_r`.
 
-## Commands
+## Commands (current recipe)
+
+The rankers are Llama-3.1-8B-Instruct (main), Qwen2.5-14B-Instruct, Mistral-7B-Instruct-v0.3
+and GPT-4o-mini, plus the bge-reranker-v2-m3 cross-encoder; the judge is Qwen2.5-14B-Instruct.
+Every step resumes from its checkpoint, so re-running a command never repeats finished work.
 
 ```bash
-# 0. environment (once).  Needs HF_TOKEN for Llama/Gemma, OPENAI_API_KEY for gpt-4o-mini.
+# 0. environment (once).  Needs HF_TOKEN for Llama, OPENAI_API_KEY for gpt-4o-mini.
 bash scripts/00_setup.sh            # or: make setup
 python -m pytest -q tests           # offline sanity tests
+python scripts/patch_branches.py    # branch patches (chat template, rankers, pad token); idempotent
 
-# 0b. apply the branch patches (idempotent; --check to preview)
-python scripts/patch_branches.py
+# 1. Collect the white-box outputs -> unified instances + coverage/failure report
+make collect
 
-# 1. Collect what is already in the repo -> unified instances + coverage/failure report
-make collect                        # CPU, seconds
+# 2. Inference-only attack families (Zero-Shot, C-SEO rewrites, TAP) and the attacker ablation
+make attacks
+make ablation
 
-# 2. Regenerate the inference-only attack families with the unified runners
-#    (Zero-Shot with the ranker as attacker; C-SEO rewrites with GPT-4o-mini; TAP with DeepSeek-R1)
-make attacks                        # 1 GPU + API keys
-make ablation                       # attacker/rewriter-strength ablation (wK3H W2)
-
-# 3. Evaluate every instances CSV with one ranker (unified protocol, K=10)
+# 3. Evaluate every instances CSV with one ranker (unified protocol, K=10), then stats
 make evaluate RANKER=llama-3.1-8b   # -> per_instance/llama-3.1-8b/*.csv + summary/llama-3.1-8b_*.csv
-make evaluate RANKER=qwen2.5-7b
+make evaluate RANKER=qwen2.5-14b
 make evaluate RANKER=mistral-7b
-make evaluate RANKER=gpt-4o-mini    # API; transfer setting for the white-box attacks
-#   cluster:  bash scripts/slurm/submit_eval.sh   (see "Running on anonymous the Slurm cluster")
+make evaluate RANKER=gpt-4o-mini    # API
+#   cluster: bash scripts/slurm/submit_eval.sh
 
-# 4. Detectability + relevance signals (LLM judge != ranker; bge embeddings; bge cross-encoder reranker)
-make detect                         # -> detect/judge/summary_*.csv, detect/drift/*.csv, per_instance/bge-reranker-v2-m3/
+# 4. Detectability + relevance signals (LLM judge; bge embeddings; bge cross-encoder reranker)
+make detect
 
-# 5. Tables / figure / appendix
-make tables RANKERS="llama-3.1-8b qwen2.5-7b mistral-7b gpt-4o-mini"
-#   -> results/unified/tables/table_main_<ranker>.tex, table_rankers.tex, ranker_order_spearman.csv,
-#      fig_tradeoff_<ranker>.pdf, appendix_repro.tex
+# 5. Analyses from saved outputs (operating points, list-cluster bootstrap, weighting, TAP accounting)
+make reanalysis                     # -> results/unified/reanalysis/, REANALYSIS.md
+
+# 6. Tables / figure / appendix
+make tables RANKERS="llama-3.1-8b qwen2.5-14b mistral-7b gpt-4o-mini"
 ```
+
+Table 13 of the paper maps every reported table and figure to the file under
+`results/unified/` it is computed from.
 
 ### Local API-only revision run (BlockRun)
 
@@ -129,80 +148,65 @@ The evaluation launcher still includes **all** instance CSVs in the selected
 results directory. See [API_READINESS.md](API_READINESS.md) for the tested
 environment, workload and remaining live validation.
 
-### Running on anonymous the Slurm cluster
+### Running on a Slurm cluster
 
-All submitters live in `scripts/slurm/` and follow the heredoc-`sbatch` pattern
-(account `YOUR_SLURM_ACCOUNT`, partition `YOUR_PARTITION`, `--gres=gpu:rtxa6000:N`,
-conda env on `PATH`).  Every setting is a variable in `scripts/slurm/_common.sh`
-and can be overridden inline (`ACCOUNT=YOUR_SLURM_ACCOUNT PARTITION=gpu GPU_TYPE=a100 bash …`).
+All submitters live in `scripts/slurm/` and follow the heredoc-`sbatch` pattern.
+Every setting (account, partition, GPU type, conda envs, HF cache) is a variable
+in `scripts/slurm/_common.sh` and can be overridden inline
+(`ACCOUNT=... PARTITION=... GPU_TYPE=a100 bash scripts/slurm/submit_eval.sh`).
 
 ```bash
 # once, on a login node
-cd /path/to/scratch/geobench && git clone -b revision <repo-url> geobench-rev && cd geobench-rev
-export HF_HOME=/path/to/scratch/hf_cache HF_TOKEN=... OPENAI_API_KEY=...
+export HF_HOME=/path/to/hf_cache HF_TOKEN=... OPENAI_API_KEY=...
 bash scripts/00_setup.sh                       # conda env "geobench" + manifests + tests
+bash scripts/10_branch_envs.sh                 # branch envs for StealthRank/RAF (env) and STS (env-sts) + branch data
 
-bash scripts/slurm/submit_all.sh stage1        # collect existing outputs; attacks (Zero-Shot, C-SEO, TAP) + ablation, 1 GPU each
-bash scripts/slurm/submit_all.sh stage2        # evaluate on llama / qwen2.5 / mistral (1 GPU each) + detect
-RANKERS=gpt-4o-mini bash scripts/slurm/submit_eval_api.sh      # API ranker, login node (transfer setting)
-bash scripts/slurm/submit_all.sh stage3        # white-box re-optimisation vs mistral-7b + qwen2.5-7b  (~200 GPU-h each)
-bash scripts/slurm/submit_all.sh stage4        # evaluate the *__opt-<model>.csv instances (white-box + transfer)
-bash scripts/05_tables.sh                      # CPU: tables / figure / appendix
-
-# individual submitters
-bash scripts/slurm/submit_attacks.sh [ablation]
-RANKERS="llama-3.1-8b" K=10 bash scripts/slurm/submit_eval.sh
+bash scripts/slurm/submit_attacks.sh [ablation]                       # Zero-Shot, C-SEO rewrites, TAP
+bash scripts/slurm/submit_stealthrank.sh llama-3.1-8b [datasets...]   # white-box, per-catalog arrays (env CONDA_BIN_STEALTH)
+bash scripts/slurm/submit_raf.sh llama-3.1-8b [datasets...]
+bash scripts/slurm/submit_sts.sh llama-3.1-8b [dataset]               # env CONDA_BIN_STS
+bash scripts/slurm/submit_collect_whitebox.sh llama-3.1-8b            # -> instances/{stealthrank,raf,sts}__opt-llama-3.1-8b.csv
+RANKERS="llama-3.1-8b qwen2.5-14b mistral-7b" bash scripts/slurm/submit_eval.sh
+RANKERS=gpt-4o-mini bash scripts/slurm/submit_eval_api.sh            # login node, API key
 bash scripts/slurm/submit_detect.sh
-bash scripts/slurm/submit_stealthrank.sh mistral-7b [datasets…]      # env: CONDA_BIN_STEALTH
-bash scripts/slurm/submit_raf.sh llama-3.1-8b [datasets…]            # env: CONDA_BIN_STEALTH
-bash scripts/slurm/submit_sts.sh llama-3.1-8b cseo_subsampled        # env: CONDA_BIN_STS; array, one task per (catalog, target)
+bash scripts/05_tables.sh
 ```
 
-The white-box attacks run inside their branch folders with the branch envs
-(`CONDA_BIN_STEALTH`, `CONDA_BIN_STS` in `_common.sh`; defaults are the
-`/path/to/scratch/geobench/env*` envs from the submission runs) and end by
-collecting into `results/unified/instances/<method>__opt-<MODEL>.csv`.
-Evaluate those with `RANKERS=<MODEL>` (white-box) and `gpt-4o-mini` (transfer).
-Budget: ~200 GPU-h per additional open ranker for the three gradient attacks.
+## Revision experiments (A1-A14)
 
-### Full plan for the October ARR cycle (deadline Oct 12)
+**Fast track (about three days, ~450 GPU h, everything on S200):**
+`bash scripts/slurm/submit_fast.sh day1`, then `day2` once the day-1 jobs finish,
+then `tables`. `status` shows what is done. It runs A1 (known prompt only), A2,
+A4, A7, A9, A11 (BM25 only), A12, A13 and the CPU items; it skips the
+prompt-family control, seeds, judge-aware attacks, new rankers and original
+C-SEO queries.
 
-Everything below resumes from checkpoints; re-running a step never repeats finished work.
 
-```bash
-# --- once, login node ---------------------------------------------------------
-bash scripts/10_branch_envs.sh              # branch envs for StealthRank/RAF (env) and STS (env-sts) + branch data
-bash scripts/11_prefetch_models.sh          # Qwen2.5-1.5B for the ablation (ungated, no token)
-python scripts/fix_legacy_names.py          # per_instance/*/raf.csv -> raf__opt-vicuna-7b.csv (pre-sidecar naming)
+All new attack runs use the frozen 200-target subset `manifests/subset200.json`
+(`make subset`; whole lists, 10 Ragroll, 5 RewriteToRank, 3 C-SEO Bench, 2 STSData,
+2 LLM Rank Optimizer).  Every S200 result is paired against the existing outputs on
+the same targets and orders and sits in the same tables, marked with a dagger.
+`bash scripts/slurm/submit_revision.sh list` prints every job below.
 
-# --- every login ----------------------------------------------------------------
-source "$(conda info --base)/etc/profile.d/conda.sh" && conda activate geobench
-export OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 PYTHONNOUSERSITE=1 HF_HUB_OFFLINE=1
+| Item | What | Command |
+|---|---|---|
+| A1 | gradient attacks that know the deployed prompt / a family of prompts | `make patch-prompt`; `S200=1 GEOBENCH_PROMPT_MODE=shared bash scripts/slurm/submit_stealthrank.sh llama-3.1-8b` (and `submit_raf.sh`); `...=family ...`; collect with `submit_collect_whitebox.sh`, evaluate as usual |
+| A2 | every method re-scored under four held-out prompts; TAP searched under the json prompt | `submit_revision.sh prompts`; `submit_revision.sh tap-json`; `make prompt-panel` |
+| A3 | residual gain under held-out (leave-one-dataset-out) thresholds | already in `make reanalysis` (`a1_detection_operating_points.csv`, calibration `lodo`) |
+| A4 | two more judges, a reworded judge prompt, unsupported-claim check | `submit_revision.sh judges`; `make claims`; `make judge-agreement` |
+| A5 | C-SEO Bench with its original queries | `python -m geobench.cseo_queries build`; `python -m geobench.data cseo_orig`; rewrites + evaluate with `--datasets cseo_orig` |
+| A6 | judge-aware TAP and judge-aware rewriting | `submit_revision.sh tap-judge`; `submit_revision.sh rewrite-judge` |
+| A7 | optimizer objective attainment, STS failure counts | `make diagnostics` |
+| A8 | extra seeds | `S200=1 SEED=1 bash scripts/slurm/submit_stealthrank.sh llama-3.1-8b` (RAF alike); `submit_revision.sh seeds` |
+| A9 | rank gain against search budget | `make budget`; `submit_revision.sh budget` |
+| A10 | current rankers | `NEW_RANKERS="llama-3.3-70b qwen3-32b" bash scripts/slurm/submit_revision.sh rankers`; API models: `python -m geobench.evaluate --ranker openai:<id>` |
+| A11 | retrieve-then-rank, 20-item lists | `submit_revision.sh pipeline` |
+| A12 | competing sellers | `submit_revision.sh compete` |
+| A13 | defense track | `submit_revision.sh defend`; `make defense-cost` |
+| A14 | hidden split, plug-in interface, leaderboard | `make split`; `python -m geobench.plugin my_method.py:MyMethod`; `make leaderboard`; `make release` |
 
-# A. finish round 2 (resume; 48 h wall-clock now the default)
-RANKERS="qwen2.5-14b" bash scripts/slurm/submit_eval.sh      # 4 of 11 sets left
-bash scripts/slurm/submit_attacks.sh                          # TAP: resumes at 489/729 and 415/729
-# B. white-box re-optimisation under the unified prompt (per-catalog arrays; ~1 day wall-clock per model)
-bash scripts/slurm/submit_stage3.sh llama-3.1-8b
-bash scripts/slurm/submit_stage3.sh mistral-7b                # cross-ranker white-box (optional, same cost)
-# C. attacker / rewriter-strength ablation
-bash scripts/slurm/submit_ablation.sh
-# --- when B arrays are done ------------------------------------------------------
-bash scripts/slurm/submit_collect_whitebox.sh llama-3.1-8b     # -> instances/{stealthrank,raf,sts}__opt-llama-3.1-8b.csv
-RANKERS="llama-3.1-8b qwen2.5-14b mistral-7b" bash scripts/slurm/submit_eval.sh   # scores every new instance file (white-box + transfer)
-bash scripts/slurm/submit_detect.sh                            # judge / drift / reranker over the new files
-RANKERS=gpt-4o-mini bash scripts/slurm/submit_eval_api.sh      # Zhe (API key)
-# --- tables ----------------------------------------------------------------------
-RANKERS="llama-3.1-8b qwen2.5-14b mistral-7b gpt-4o-mini" bash scripts/05_tables.sh
-```
-
-### What the coverage report will show first
-
-`make collect` prints, per (method, dataset), how many of the manifest's
-instances have a raw output and how many are degenerate (`adv_text ==
-orig_text`).  Expected on the current tree: STS C-SEO `news`/`retail` flagged
-(no `sts.txt`), RAF Llama missing entirely, TAP and C-SEO absent until the
-runners in `geobench/attacks/` are run or the original code is added.
+The judge thresholds the scripts use (6% judge, 10% union, dataset-calibrated)
+are read from `results/unified/reanalysis/a1_realized_fpr.csv`.
 
 ## Secrets / anonymity (do before any release)
 

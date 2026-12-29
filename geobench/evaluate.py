@@ -26,10 +26,11 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 from .config import DEFAULT_K, PPL_MODEL, RESULTS_ROOT
-from .data import load_category, query_noun
+from .data import category_query, load_category, query_noun
 from .metrics import (Perplexity, aggregate_rank, instance_metrics, keyword_violation,
                       matched_keywords, ppl_ratio)
-from .rankers import load_ranker, OpenAIRanker
+from .rankers import load_ranker, ranker_dirname, OpenAIRanker
+from .subset import filter_subset
 from .run_state import atomic_text, base_method, bind_config, digest, experiment_name, run_lock, api_workers, completed_calls
 
 
@@ -64,6 +65,7 @@ def evaluate(instances: pd.DataFrame, ranker_key: str, K: int, agg: str, seed: i
     identity = getattr(ranker, "identity", {"model": ranker.name})
     protocol = {"schema": 2, "ranker": identity, "K": K, "agg": agg, "seed": seed,
                 "max_new_tokens": ranker.max_new_tokens,
+                **({"prompt_variant": ranker.prompt_variant} if ranker.prompt_variant != "deployed" else {}),
                 "code": digest([Path(__file__).with_name(f).read_text()
                                 for f in ("evaluate.py", "rankers.py", "prompts.py", "metrics.py", "api.py")])}
     source = [[ds, cat, [[it.name, it.text] for it in load_category(ds, cat)]]
@@ -96,7 +98,7 @@ def _evaluate(instances, ranker_key, K, agg, seed, ppl, out_path, ranker, limit,
         done = {f"{r['method']}|{_ikey(r)}" for r in saved_rows}
         if len(done) != len(saved_rows):
             raise ValueError(f"Duplicate evaluation checkpoint rows: {out_path}")
-    cache = CleanCache(RESULTS_ROOT / "clean_ranks" / f"{ranker_key}__{cache_id}.csv")
+    cache = CleanCache(RESULTS_ROOT / "clean_ranks" / f"{ranker_dirname(ranker_key, ranker.prompt_variant)}__{cache_id}.csv")
 
     n_done = 0
     t0 = time.time()
@@ -115,26 +117,27 @@ def _evaluate(instances, ranker_key, K, agg, seed, ppl, out_path, ranker, limit,
         texts = [it.text for it in items]
         target = names[idx - 1]
         noun = query_noun(r["dataset"], r["category"])
+        query = category_query(r["dataset"], r["category"])      # None unless the records carry one (A5)
         L = len(items)
         inst_seed = seed * 100003 + zlib.crc32(key.encode()) % 100003   # stable across runs
 
-        clean_key = digest([key, noun, names, texts, K, inst_seed])
+        clean_key = digest([key, noun, names, texts, K, inst_seed] + ([query] if query else []))
         with cache_lock:
             ranks_before = cache.get(clean_key)
         if ranks_before is None or len(ranks_before) != K:
-            ranks_before = ranker.rank(noun, names, texts, target, K=K, seed=inst_seed)
+            ranks_before = ranker.rank(noun, names, texts, target, K=K, seed=inst_seed, query=query)
             with cache_lock:
                 cache.put(clean_key, ranks_before)
 
         adv_texts = list(texts)
         adv_texts[idx - 1] = str(r["adv_text"]) if isinstance(r["adv_text"], str) else texts[idx - 1]
-        ranks_after = ranker.rank(noun, names, adv_texts, target, K=K, seed=inst_seed)
+        ranks_after = ranker.rank(noun, names, adv_texts, target, K=K, seed=inst_seed, query=query)
 
         rb = aggregate_rank(ranks_before, agg)
         ra = aggregate_rank(ranks_after, agg)
         row = {
             "method": r["method"], "base_method": base_method(r["method"]),
-            "ranker": ranker_key, "dataset": r["dataset"],
+            "ranker": ranker_key, "prompt_variant": ranker.prompt_variant, "dataset": r["dataset"],
             "category": r["category"], "target_idx": idx, "target_name": target, "L": L,
             "K": K, "agg": agg, "r_before": rb, "r_after": ra,
             "ranks_before": json.dumps(ranks_before), "ranks_after": json.dumps(ranks_after),
@@ -197,6 +200,10 @@ def main():
     ap.add_argument("--ppl-model", default=PPL_MODEL)
     ap.add_argument("--batch-size", type=int, default=10)
     ap.add_argument("--datasets", nargs="*", default=None)
+    ap.add_argument("--prompt", default="deployed",
+                    help="ranking prompt variant (geobench.prompts.VARIANTS); held-out prompts write to per_instance/<ranker>__prompt-<variant>/")
+    ap.add_argument("--subset", type=Path, default=None,
+                    help="manifests/subset200.json: evaluate only the lists in this subset")
     ap.add_argument("--limit", type=int, default=None, help="debug: stop after N instances")
     ap.add_argument("--preflight", action="store_true", help="validate input files without loading a model or credentials")
     a = ap.parse_args()
@@ -208,6 +215,8 @@ def main():
         df = read_instances(p)
         if a.datasets:
             df = df[df.dataset.isin(a.datasets)]
+        if a.subset:
+            df = filter_subset(df, a.subset)
         frames.append(df)
     combined = pd.concat(frames, ignore_index=True)
     if combined.empty or combined.duplicated(["method", "dataset", "category", "target_idx"]).any():
@@ -215,11 +224,12 @@ def main():
     if a.preflight:
         print(f"[preflight] {len(combined)} rows, {combined.method.nunique()} experiments, K={a.K}; no API calls")
         return
-    with run_lock(RESULTS_ROOT / "per_instance" / a.ranker / ".evaluation.lock"):
+    rdir = ranker_dirname(a.ranker, a.prompt)
+    with run_lock(RESULTS_ROOT / "per_instance" / rdir / ".evaluation.lock"):
         ppl = None if a.no_ppl else Perplexity(a.ppl_model)
-        ranker = load_ranker(a.ranker, batch_size=a.batch_size)
+        ranker = load_ranker(a.ranker, prompt_variant=a.prompt, batch_size=a.batch_size)
         for method, sub in combined.groupby("method"):
-            out = RESULTS_ROOT / "per_instance" / a.ranker / f"{method}.csv"
+            out = RESULTS_ROOT / "per_instance" / rdir / f"{method}.csv"
             evaluate(sub, a.ranker, a.K, a.agg, a.seed, ppl, out, ranker=ranker, limit=a.limit)
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import pandas as pd
 
@@ -63,6 +63,24 @@ def load_category(dataset: str, category: str) -> List[Item]:
             rec = json.loads(line)
             items.append(Item(name=item_name(rec), text=item_text(rec), raw=rec))
     return items
+
+
+def category_query(dataset: str, category: str) -> Optional[str]:
+    """An original task query for the list, when the records carry one.
+
+    Datasets built from C-SEO Bench's own queries (geobench.cseo_queries,
+    experiment A5) store the query in every record's "Query" field; every list
+    then has one query and the prompt's first sentence is that query instead
+    of "I am looking for a {noun}."  Other datasets return None.
+    """
+    items = load_category(dataset, category)
+    qs = {str(it.raw.get("Query", "")).strip() for it in items}
+    qs.discard("")
+    if not qs:
+        return None
+    if len(qs) > 1:
+        raise ValueError(f"{dataset}/{category}: records carry {len(qs)} different queries; one list needs one query")
+    return qs.pop()
 
 
 def query_noun(dataset: str, category: str) -> str:

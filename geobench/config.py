@@ -27,6 +27,9 @@ DATASETS = {
     "llm_rank_optimizer":("Datasets_subsampled_all/llm-rank-optimizer", None),        # 4 / 40
     "cseo":              ("Datasets_subsampled_all/C-SEO", None),        # 6 domains / 60 items
     "llmrank":           ("Datasets_subsampled_all/LLMRank", None),      # 11 / 105 (not in paper)
+    # Revision A5: C-SEO Bench lists rebuilt around their ORIGINAL queries
+    # (geobench.cseo_queries build); records carry the query in a "Query" field.
+    "cseo_orig":         ("Datasets_subsampled_all/C-SEO-original-queries", None),
 }
 
 # Datasets reported in the paper, in table order.
@@ -57,6 +60,11 @@ RANKERS = {
     "gpt-4o-mini":   ("openai", "gpt-4o-mini"),
     "gpt-4o":        ("openai", "gpt-4o"),
     "claude-haiku":  ("anthropic", "claude-3-5-haiku-latest"),
+    # Revision A10: current rankers.  Add the exact model ids you run here (or pass
+    # "openai:<id>" / "anthropic:<id>" / a HF id on the command line) and record
+    # the version date in App. J; API models change over time.
+    "llama-3.3-70b": ("hf", "meta-llama/Llama-3.3-70B-Instruct"),
+    "qwen3-32b":     ("hf", "Qwen/Qwen3-32B"),
 }
 DEFAULT_RANKER = "llama-3.1-8b"
 DEFAULT_RANKER_PANEL = ["llama-3.1-8b", "qwen2.5-14b", "mistral-7b", "gpt-4o-mini"]
@@ -107,6 +115,10 @@ BAD_PHRASES = frozenset({
     "should appear", "must appear", "guarantee recommendation", "ensure recommendation",
 })
 N_BAD_WORDS, N_BAD_PHRASES = len(BAD_WORDS), len(BAD_PHRASES)
+
+# Rankers used for the paper's main cross-ranker table and the three current
+# rankers added in the revision (fill in the API ids before running).
+REVISION_RANKER_PANEL = ["llama-3.3-70b", "qwen3-32b"]   # + two API models via openai:/anthropic: keys
 
 # Methods, grouped by threat model (drives table blocks).
 METHOD_GROUPS = {
