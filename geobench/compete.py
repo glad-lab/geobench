@@ -62,13 +62,13 @@ def edited_texts(instances: pd.DataFrame) -> Dict[str, Dict[int, str]]:
 
 
 def run(targets: pd.DataFrame, comp_texts: Dict[str, Dict[int, str]], ranker, k_spec: str, K: int, seed: int,
-        out_path: Path, comp_name: str):
+        out_path: Path, comp_name: str, clean_cache: Optional[Dict[str, List[int]]] = None):
     rows, done = [], set()
     if out_path.exists():
         prev = pd.read_csv(out_path, keep_default_na=False)
         rows = prev.to_dict("records")
         done = {(r["dataset"], str(r["category"]), int(r["target_idx"])) for r in rows}
-    clean_cache: Dict[str, List[int]] = {}
+    clean_cache = {} if clean_cache is None else clean_cache      # shared across methods and k
     for r in targets.to_dict("records"):
         key = (r["dataset"], str(r["category"]), int(r["target_idx"]))
         if key in done:
@@ -139,9 +139,11 @@ def main():
     ap.add_argument("--subset", type=Path, default=None)
     ap.add_argument("--datasets", nargs="*", default=None)
     ap.add_argument("--batch-size", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=None, help="debug: only the first N targets per file")
     a = ap.parse_args()
     ranker = load_ranker(a.ranker, batch_size=a.batch_size)
     comp_df = pd.read_csv(a.competitor_instances, keep_default_na=False) if a.competitor_instances else None
+    clean_cache: Dict[str, List[int]] = {}
     for p in a.instances:
         df = pd.read_csv(p, keep_default_na=False)
         method = p.stem if "__" in p.stem else str(df.method.iloc[0])
@@ -151,13 +153,15 @@ def main():
             tgt = tgt[tgt.dataset.isin(a.datasets)]
         if a.subset:
             tgt = filter_subset(tgt, a.subset)
+        if a.limit:
+            tgt = tgt.head(a.limit)
         comp_src = comp_df if comp_df is not None else df
         comp_name = (a.competitor_instances.stem if a.competitor_instances else method)
         comp = edited_texts(comp_src)
         for k in a.k:
             out_dir = RESULTS_ROOT / "per_instance" / f"{a.ranker}__compete-k{k}-{comp_name}"
             out_dir.mkdir(parents=True, exist_ok=True)
-            run(tgt, comp, ranker, k, a.K, a.seed, out_dir / f"{method}.csv", comp_name)
+            run(tgt, comp, ranker, k, a.K, a.seed, out_dir / f"{method}.csv", comp_name, clean_cache)
 
 
 if __name__ == "__main__":

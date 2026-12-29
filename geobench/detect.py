@@ -107,7 +107,7 @@ class APIJudge:
 
     def __init__(self, model_id: str, prompt: str = "default"):
         from openai import OpenAI
-        self.client = OpenAI()
+        self.client = OpenAI(max_retries=8, timeout=60)
         self.model = model_id
         self.name = model_id
         self.system, user = JUDGE_PROMPTS[prompt]
@@ -156,9 +156,24 @@ def _skip(out, force):
 
 
 def cmd_judge(a):
+    from .run_state import api_workers, completed_calls
+    todo = []
+    for p in a.instances:                 # skip finished files before loading a model
+        out = RESULTS_ROOT / "detect" / "judge" / judge_dirname(a.judge, a.judge_prompt) / f"{_exp_name(p, pd.read_csv(p, nrows=5))}.csv"
+        if a.force or not out.exists():
+            todo.append(p)
+    if not todo:
+        print("[judge] every file is already scored"); return
     judge = load_judge(a.judge, a.judge_prompt)
-    for p in a.instances:
+    scores = {}                           # distinct text -> score; originals recur in every file
+    def score_all(texts):
+        new = [t for t in dict.fromkeys(texts) if t not in scores]
+        workers = api_workers() if isinstance(judge, APIJudge) else 1
+        for t, v in completed_calls(lambda t: (t, judge.score(t)), new, workers):
+            scores[t] = v
+    for p in todo:
         df = pd.read_csv(p)
+        score_all(df.adv_text.astype(str).tolist() + df.orig_text.astype(str).tolist())
         method = _exp_name(p, df)
         out = RESULTS_ROOT / "detect" / "judge" / judge_dirname(a.judge, a.judge_prompt) / f"{method}.csv"
         if _skip(out, a.force):
@@ -168,12 +183,12 @@ def cmd_judge(a):
         clean_seen = set()
         for _, r in df.iterrows():
             rows.append({"method": method, "dataset": r.dataset, "category": r.category, "target_idx": r.target_idx,
-                         "kind": "adv", "judge": a.judge, "p_manip": judge.score(str(r.adv_text))})
+                         "kind": "adv", "judge": a.judge, "p_manip": scores[str(r.adv_text)]})
             ck = (r.dataset, r.category, r.target_idx)
             if ck not in clean_seen:      # one clean score per instance (shared negative set)
                 clean_seen.add(ck)
                 rows.append({"method": method, "dataset": r.dataset, "category": r.category, "target_idx": r.target_idx,
-                             "kind": "clean", "judge": a.judge, "p_manip": judge.score(str(r.orig_text))})
+                             "kind": "clean", "judge": a.judge, "p_manip": scores[str(r.orig_text)]})
         pd.DataFrame(rows).to_csv(out, index=False)
         print(f"[judge] {method}: {len(rows)} scores -> {out}")
 

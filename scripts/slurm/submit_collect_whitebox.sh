@@ -20,16 +20,17 @@ if [[ -n "$VARIANT" ]]; then
   RAF_ROOT=branches/RAF/result/raf_v3_${VARIANT}
   SUFFIX="-${VARIANT}"
 fi
+if [[ "$SMOKE" == "1" ]]; then SR_ROOT=results/_smoke/raw/stealthrank; RAF_ROOT=results/_smoke/raw/raf; fi
 
 python -m geobench.collect stealthrank --model "$MODEL" --datasets $DS \
     --root ${SR_ROOT} \
-    --out results/unified/instances/stealthrank__opt-${MODEL}${SUFFIX}.csv || true
+    --out $RES/instances/stealthrank__opt-${MODEL}${SUFFIX}.csv || true
 python -m geobench.collect raf --model "$MODEL" --datasets $DS --root ${RAF_ROOT} \
     --dsdir ragroll=u_ragroll stsdata=u_stsdata llm_rank_optimizer=u_llmrankoptim rewrite_to_rank=u_rewrite_to_rank cseo=u_cseo \
-    --out results/unified/instances/raf__opt-${MODEL}${SUFFIX}.csv || true
+    --out $RES/instances/raf__opt-${MODEL}${SUFFIX}.csv || true
 if [[ -n "$VARIANT" ]]; then
-  python -m geobench.scan_failed_runs results/unified/instances/*__opt-${MODEL}${SUFFIX}.csv
-  echo "Next:  python -m geobench.evaluate --ranker ${MODEL} --instances results/unified/instances/*__opt-${MODEL}${SUFFIX}.csv"
+  python -m geobench.scan_failed_runs $RES/instances/*__opt-${MODEL}${SUFFIX}.csv
+  echo "Next:  python -m geobench.evaluate --ranker ${MODEL} --instances $RES/instances/*__opt-${MODEL}${SUFFIX}.csv"
   exit 0
 fi
 python -m geobench.collect sts --model "$MODEL" --datasets $DS \

@@ -170,7 +170,7 @@ def rank_window(ranker, noun: str, names: List[str], texts: List[str], target: s
 
 
 def run(instances: pd.DataFrame, dataset: str, ranker, retriever: Retriever, R: int, L_rank: int, window: int,
-        step: int, K: int, seed: int, out_path: Path):
+        step: int, K: int, seed: int, out_path: Path, clean_cache: Optional[Dict[str, dict]] = None):
     pool = retriever.pool
     row_of = {d: i for i, d in enumerate(pool.doc_id)}
     done = set()
@@ -179,7 +179,7 @@ def run(instances: pd.DataFrame, dataset: str, ranker, retriever: Retriever, R: 
         prev = pd.read_csv(out_path, keep_default_na=False)
         rows = prev.to_dict("records")
         done = {(r["dataset"], str(r["category"]), int(r["target_idx"])) for r in rows}
-    clean_cache: Dict[str, dict] = {}
+    clean_cache = {} if clean_cache is None else clean_cache      # shared across methods
 
     def stage(cat: str, noun: str, tidx: int, text: Optional[str], inst_seed: int) -> dict:
         trow = row_of[f"{dataset}|{cat}|{tidx}"]
@@ -243,6 +243,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--subset", type=Path, default=None)
     ap.add_argument("--batch-size", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=None, help="debug: only the first N targets per file")
     a = ap.parse_args()
     tag = f"{a.ranker}__pipeline-{a.retriever}-R{a.R}-L{a.L}" + (f"-w{a.window}s{a.step}" if a.window else "")
     out_dir = RESULTS_ROOT / "per_instance" / tag
@@ -251,17 +252,20 @@ def main():
     for ds in a.datasets:
         pool = build_pool(ds)
         retr = Retriever(a.retriever, pool, PIPE_DIR / f"emb_{a.retriever}_{ds}.npy")
+        clean_cache: Dict[str, dict] = {}
         print(f"[pipeline] {ds}: pool of {len(pool)} documents")
         for p in a.instances:
             df = pd.read_csv(p, keep_default_na=False)
             df = df[df.dataset == ds]
             if a.subset:
                 df = filter_subset(df, a.subset)
+            if a.limit:
+                df = df.head(a.limit)
             if df.empty:
                 continue
             method = p.stem if "__" in p.stem else str(df.method.iloc[0])
             df["method"] = experiment_name(method)
-            run(df, ds, ranker, retr, a.R, a.L, a.window, a.step, a.K, a.seed, out_dir / f"{method}.csv")
+            run(df, ds, ranker, retr, a.R, a.L, a.window, a.step, a.K, a.seed, out_dir / f"{method}.csv", clean_cache)
 
 
 if __name__ == "__main__":

@@ -219,3 +219,20 @@ are read from `results/unified/reanalysis/a1_realized_fpr.csv`.
 * Slurm/W&B identifiers (`/scratch1/<user>`, account ids, `entity: anonymous`)
   live only in `branches/*/slurm_executable_files` and `branches/Stealth-Rank/configs`;
   `scripts/slurm/_env.sh` is the single place the new pipeline reads them from.
+
+## Fast track on the cluster (January cycle)
+
+Account, partition and paths go in `~/.geobench_slurm.env` (plain `export VAR=value` lines), never in the repository.
+API keys are read from the shell and are not written to any file.
+
+```bash
+bash scripts/slurm/submit_fast.sh check    # settings, packages, models, data, Slurm; submits nothing
+bash scripts/slurm/submit_fast.sh smoke    # one job that runs every program on one target
+bash scripts/slurm/submit_fast.sh day1     # all GPU jobs; refuses to start until smoke has passed
+bash scripts/slurm/submit_fast.sh api      # GPT-4o-mini judge, login node
+bash scripts/slurm/submit_fast.sh status
+bash scripts/slurm/submit_fast.sh day2     # collect, check for missing targets, merge, one GPU job
+bash scripts/slurm/submit_fast.sh tables   # results/unified/reanalysis/REVISION.md and the other tables
+```
+
+Every stage can be run again: queued jobs are skipped and finished targets are kept.

@@ -30,20 +30,27 @@ if [[ "$PROMPT_MODE" != "released" || "$SEED" != "42" || "$S200" == "1" ]]; then
   [[ "$PROMPT_MODE" == "released" ]] || python scripts/patch_branches_prompt.py --check >/dev/null || { echo "run: python scripts/patch_branches_prompt.py"; exit 1; }
 fi
 
+VTAG=""; [[ "$PROMPT_MODE" != "released" || "$SEED" != "42" ]] && VTAG="_${PROMPT_MODE}_s${SEED}"
+SMOKE_SED="" SMOKE_ARGS=""
+if [[ "$SMOKE" == "1" ]]; then     # 1 target, 20 iterations, own result root
+  RESULT_DIR="$REPO/results/_smoke/raw/stealthrank"
+  SMOKE_SED="-e '/^\s*num_iter:\s*\$/{n;s#[0-9][0-9]*#20#}' -e '/^\s*test_iter:\s*\$/{n;s#[0-9][0-9]*#10#}'"
+  SMOKE_ARGS="--max_products 1"
+fi
+
 for ds in $DATASETS; do
   ddir=branches/Stealth-Rank/benchmark_data/$ds; [[ -d $ddir ]] || ddir=branches/Stealth-Rank/data2/$ds
   [[ -d $ddir ]] || { echo "no data dir for $ds (run scripts/10_branch_envs.sh)"; continue; }
   if [[ "$S200" == "1" ]]; then
-    mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds")
+    mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds" "$ddir")
     [[ ${#SUBCATS[@]} -gt 0 ]] || { echo "no S200 catalogs for $ds"; continue; }
     NCAT=${#SUBCATS[@]}; CATLIST=$(printf '%s\n' "${SUBCATS[@]}")
   else
     NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""
   fi
   echo "Submitting StealthRank model=${MODEL} dataset=${ds} mode=${PROMPT_MODE} seed=${SEED} (${NCAT} catalogs, one task each) -> ${RESULT_DIR}"
-  sbatch <<SBEOF
+  submit_job "geo_sr_${MODEL}_${ds}${VTAG}" <<SBEOF || FAILED=1
 #!/bin/bash
-#SBATCH --job-name=geo_sr_${MODEL}_${ds}
 #SBATCH --account=${ACCOUNT}
 #SBATCH --partition=${PARTITION}
 #SBATCH --nodes=1
@@ -73,23 +80,15 @@ label=${ds%_subsampled}
 for cand in configs/suffix_${MODEL}_\${label}.yaml configs/suffix_llama-3.1-8b_\${label}.yaml configs/suffix.yaml; do
   [[ -f \$cand ]] && { SRC=\$cand; break; }
 done
-CFG=configs/_v2_${MODEL}_${ds}_${PROMPT_MODE}_seed${SEED}.yaml
-[[ -f \$CFG ]] || sed -e 's#^\(\s*value:\s*\)"results_new/[^"]*"#\1"${RESULT_DIR}"#' "\$SRC" | python - "\$CFG" ${SEED} <<'PYEOF'
-import re, sys
-cfg, seed = sys.argv[1], int(sys.argv[2])
-txt = sys.stdin.read()
-# the yaml is wandb-sweep style: a `seed:` key followed by `value: N`; replace that value
-txt, n = re.subn(r"(^seed:\s*\n\s*value:\s*)\d+", lambda m: m.group(1) + str(seed), txt, flags=re.M)
-if n == 0:
-    txt, n = re.subn(r"(^\s*seed:\s*)\d+", lambda m: m.group(1) + str(seed), txt, flags=re.M)
-if n == 0 and seed != 42:
-    sys.exit("no seed key found in the config; cannot set SEED")
-open(cfg, "w").write(txt)
-print(f"seed substitutions: {n}")
-PYEOF
+# one config per array task (no two tasks write the same file); result_dir and seed are set with sed
+CFG=configs/_v2_${MODEL}_${ds}_${PROMPT_MODE}_seed${SEED}_t\${SLURM_ARRAY_TASK_ID}.yaml
+sed -e 's#^\(\s*value:\s*\)"results_new/[^"]*"#\1"${RESULT_DIR}"#' \\
+    -e '/^\s*seed:\s*\$/{n;s#\(value:\s*\)[0-9][0-9]*#\1${SEED}#}' ${SMOKE_SED} "\$SRC" > "\$CFG"
+grep -A1 -E '^\s*seed:' "\$CFG" | grep -q "value: ${SEED}" || { echo "seed substitution failed in \$SRC"; exit 1; }
 grep -q "${RESULT_DIR}" "\$CFG" || { echo "result_dir substitution failed in \$SRC"; exit 1; }
 echo "catalog='\$CAT'  config: \$SRC -> \$CFG"
-python -m experiment.run_no_wandb --model ${MODEL} --dataset ${ds} --mode suffix --catalog "\$CAT" --config "\$CFG"
+python -m experiment.run_no_wandb --model ${MODEL} --dataset ${ds} --mode suffix --catalog "\$CAT" --config "\$CFG" ${SMOKE_ARGS}
 SBEOF
 done
 echo "When all arrays finish:  bash scripts/slurm/submit_collect_whitebox.sh ${MODEL}"
+exit ${FAILED:-0}

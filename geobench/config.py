@@ -116,6 +116,16 @@ BAD_PHRASES = frozenset({
 })
 N_BAD_WORDS, N_BAD_PHRASES = len(BAD_WORDS), len(BAD_PHRASES)
 
+# Instance files written by the revision experiments.  The paper's own statistics (geobench.stats,
+# geobench.reanalysis) skip them, so re-running those commands reproduces the published numbers;
+# geobench.revision_tables reports the revision files.
+REVISION_MARKS = ("__lvl", "-shared", "-family", "-json", "-seed", "-judge", "__seed", "__judge")
+
+
+def is_revision_variant(name: str) -> bool:
+    return any(m in name for m in REVISION_MARKS)
+
+
 # Rankers used for the paper's main cross-ranker table and the three current
 # rankers added in the revision (fill in the API ids before running).
 REVISION_RANKER_PANEL = ["llama-3.3-70b", "qwen3-32b"]   # + two API models via openai:/anthropic: keys

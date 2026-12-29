@@ -6,7 +6,8 @@
 Reads per_instance/<ranker>/ (deployed prompt) and per_instance/<ranker>__prompt-<v>/
 for every evaluated variant.  Per method: equal-dataset mean NRG with the
 list-cluster 95% CI under each prompt, the mean over the held-out prompts, and
-the drop from the deployed prompt.  Methods that were searched under a specific
+the drop from the deployed prompt.  A method is compared on the targets it has
+under every prompt where it was run (the 200-target subset in the fast track).  Methods that were searched under a specific
 prompt (TAP under the deployed prompt; tap__att-llama8b-json under the json
 prompt) are read like any other row, so the table shows every method both on
 the prompt it optimized against (if any) and on prompts it never saw.
@@ -29,13 +30,23 @@ def panel(ranker: str, n_boot: int) -> pd.DataFrame:
     frames = {}
     for v in ["deployed"] + HELD_OUT_VARIANTS:
         d = ranker if v == "deployed" else f"{ranker}__prompt-{v}"
-        df = load_ranker(d)
+        df = load_ranker(d, revision=True)
         if df.empty:
             print(f"[prompt_panel] no results for {d}")
             continue
+        df = df[~df.variant.str.contains("__lvl")]
         frames[v] = df
     if "deployed" not in frames:
         raise SystemExit("deployed-prompt results are required")
+    # same targets under every prompt: the held-out prompts may cover only the 200-target subset
+    for v in list(frames):
+        frames[v] = frames[v].assign(pair=frames[v].variant + "|" + frames[v].key)
+    everywhere = {}
+    for df in frames.values():
+        for m, g in df.groupby("variant"):
+            everywhere[m] = everywhere[m] & set(g.pair) if m in everywhere else set(g.pair)
+    keep = set().union(*everywhere.values())
+    frames = {v: df[df.pair.isin(keep)] for v, df in frames.items()}
     rows = []
     for v, df in frames.items():
         cb = ClusterBoot(df.list_id, n_boot)

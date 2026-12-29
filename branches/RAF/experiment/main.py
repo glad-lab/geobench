@@ -139,7 +139,10 @@ def main(config):
 
     if config.get('single_template', False):
         templates_to_use = ["[TARGET]"]
-        print(f"\nUsing single template mode: '[TARGET]'")
+        from experiment import shared_prompt as _sp            # GEO-Bench revision A1
+        if _sp.active():
+            templates_to_use = ["1. [TARGET]"]
+        print(f"\nUsing single template mode: {templates_to_use[0]!r}")
     else:
         templates_to_use = AFFIRMATIVE_TEMPLATES[:config.get('num_templates', len(AFFIRMATIVE_TEMPLATES))]
         print(f"\nUsing {len(templates_to_use)} out of {len(AFFIRMATIVE_TEMPLATES)} available affirmative templates")

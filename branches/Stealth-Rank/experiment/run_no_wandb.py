@@ -188,6 +188,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, choices=['llama-3.1-8b', 'llama-2-7b', 'vicuna-7b', 'mistral-7b', 'deepseek-7b', 'qwen2.5-7b', 'qwen2.5-14b'], default='llama-3.1-8b')
     parser.add_argument("--dataset", type=str, default="rewrite_to_rank_subsampled")
     parser.add_argument("--config", type=str, default=None, help="Path to config yaml")
+    parser.add_argument("--max_products", type=int, default=None, help="debug: only the first N products")
     args = parser.parse_args()
 
     # Find config
@@ -212,6 +213,9 @@ if __name__ == "__main__":
     # Auto-detect number of products in this catalog
     num_products = get_num_products(args.dataset, args.catalog)
     print(f"Detected {num_products} products for catalog: {args.catalog}")
+
+    if args.max_products:
+        num_products = min(num_products, args.max_products)
 
     # Run all products, skipping completed ones
     for idx in range(1, num_products + 1):

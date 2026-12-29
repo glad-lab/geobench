@@ -45,9 +45,14 @@ def noun_from_user_msg(user_msg: str) -> str:
     return QUERY_NOUN_OVERRIDES.get(cat, cat.replace("_", " ").strip())
 
 
-def shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device):
+def shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device, last=False):
+    """`last` is the optimizer's own placement of the target: StealthRank trains with the
+    target as the last item of a shuffled list and evaluates it in place; RAF always leaves
+    it in place.  Only the prompt changes here, so the placement is kept."""
     if mode != "suffix":
         raise NotImplementedError("shared-prompt mode supports suffix attacks only")
+    if last:
+        product_list = [p for p in product_list if p["Name"] != target_product] +                        [p for p in product_list if p["Name"] == target_product]
     names = [p["Name"] for p in product_list]
     texts = [p.get("Natural", p["Name"]) for p in product_list]
     tidx = names.index(target_product)

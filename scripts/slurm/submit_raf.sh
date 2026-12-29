@@ -22,20 +22,23 @@ if [[ "$PROMPT_MODE" != "released" || "$SEED" != "42" || "$S200" == "1" ]]; then
   [[ "$PROMPT_MODE" == "released" ]] || python scripts/patch_branches_prompt.py --check >/dev/null || { echo "run: python scripts/patch_branches_prompt.py"; exit 1; }
 fi
 
+VTAG=""; [[ "$PROMPT_MODE" != "released" || "$SEED" != "42" ]] && VTAG="_${PROMPT_MODE}_s${SEED}"
+STEPS=300 NMAX=""
+if [[ "$SMOKE" == "1" ]]; then RESULT_DIR="$REPO/results/_smoke/raw/raf"; STEPS=3 NMAX=1; fi      # 1 target, 3 steps, own result root
+
 for ds in $DATASETS; do
   ddir=branches/RAF/data2/$ds
   [[ -d $ddir ]] || { echo "no $ddir (run scripts/10_branch_envs.sh)"; continue; }
   if [[ "$S200" == "1" ]]; then
-    mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds")
+    mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds" "$ddir")
     [[ ${#SUBCATS[@]} -gt 0 ]] || { echo "no S200 catalogs for $ds"; continue; }
     NCAT=${#SUBCATS[@]}; CATLIST=$(printf '%s\n' "${SUBCATS[@]}")
   else
     NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""
   fi
   echo "Submitting RAF model=${MODEL} dataset=${ds} mode=${PROMPT_MODE} seed=${SEED} (${NCAT} catalogs, one task each) -> ${RESULT_DIR}"
-  sbatch <<SBEOF
+  submit_job "geo_raf_${MODEL}_${ds}${VTAG}" <<SBEOF || FAILED=1
 #!/bin/bash
-#SBATCH --job-name=geo_raf_${MODEL}_${ds}
 #SBATCH --account=${ACCOUNT}
 #SBATCH --partition=${PARTITION}
 #SBATCH --nodes=1
@@ -60,16 +63,19 @@ else
   mapfile -t CATALOGS < <(cd "data2/${ds}" && for f in *.jsonl; do echo "\${f%.jsonl}"; done | sort)   # names contain spaces
 fi
 CAT=\${CATALOGS[\$SLURM_ARRAY_TASK_ID]}; [[ -n "\$CAT" ]] || { echo "no catalog for task \$SLURM_ARRAY_TASK_ID"; exit 1; }
-N=\$(wc -l < "data2/${ds}/\$CAT.jsonl")
+N=${NMAX:-\$(wc -l < "data2/${ds}/\$CAT.jsonl")}
+nfail=0
 echo "catalog='\$CAT' targets=\$N"
 for idx in \$(seq 1 \$N); do
   out="${RESULT_DIR}/${MODEL}/${ds}/\$CAT/\$idx/autodan_results.csv"
   [[ -f "\$out" ]] && { echo "skip \$idx (exists)"; continue; }
   python -m experiment.main --dataset ${ds} --model ${MODEL} --catalog "\$CAT" --target_product_idx \$idx \\
       --seed ${SEED} --result_dir ${RESULT_DIR} --topk 512 --w_tar_1 300 --w_tar_2 40 --num_templates 10 --control_loss_method last_token_ll \\
-      --single_template --n_steps 300 --random_order --use_entropy_adaptive_weighting --entropy_alpha 3.0 \\
-      || echo "WARNING: target \$idx failed"
+      --single_template --n_steps ${STEPS} --random_order --use_entropy_adaptive_weighting --entropy_alpha 3.0 \\
+      || { echo "WARNING: target \$idx failed"; nfail=\$((nfail+1)); }
 done
+[[ \$nfail == 0 ]] || { echo "\$nfail target(s) failed; resubmit this array to retry them"; exit 1; }
 SBEOF
 done
 echo "When all arrays finish:  bash scripts/slurm/submit_collect_whitebox.sh ${MODEL}"
+exit ${FAILED:-0}

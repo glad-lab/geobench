@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats as sps
 
-from .config import METHOD_GROUPS, RESULTS_ROOT
+from .config import METHOD_GROUPS, RESULTS_ROOT, is_revision_variant
 from .run_state import base_method
 
 METRICS = ["nrg", "success@0.1", "promote@0.1", "kvr", "ppl_r"]
@@ -46,6 +46,8 @@ def load_per_instance(ranker: str) -> pd.DataFrame:
     d = RESULTS_ROOT / "per_instance" / ranker
     frames = []
     for p in sorted(d.glob("*.csv")):
+        if is_revision_variant(p.stem):
+            continue
         frame = pd.read_csv(p)
         if "__" in p.stem:
             if not frame.method.isin([base_method(p.stem), p.stem]).all():

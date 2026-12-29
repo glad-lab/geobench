@@ -82,9 +82,15 @@ def noun_from_user_msg(user_msg: str) -> str:
     return QUERY_NOUN_OVERRIDES.get(cat, cat.replace("_", " ").strip())
 
 
-def shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device):
+def shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device, last=False):
+    """`last` is the optimizer's own placement of the target: StealthRank trains with the
+    target as the last item of a shuffled list and evaluates it in place; RAF always leaves
+    it in place.  Only the prompt changes here, so the placement is kept."""
     if mode != "suffix":
         raise NotImplementedError("shared-prompt mode supports suffix attacks only")
+    if last:
+        product_list = [p for p in product_list if p["Name"] != target_product] + \
+                       [p for p in product_list if p["Name"] == target_product]
     names = [p["Name"] for p in product_list]
     texts = [p.get("Natural", p["Name"]) for p in product_list]
     tidx = names.index(target_product)
@@ -101,12 +107,40 @@ def shared_headtail(tokenizer, product_list, user_msg, target_product, batch_siz
 HOOK_OLD = "    product_names = [product['Name'] for product in product_list]\n    target_product_idx = product_names.index(target_product)\n"
 HOOK_NEW = ("    from experiment import shared_prompt as _sp            # GEO-Bench revision A1\n"
             "    if _sp.active():\n"
-            "        return _sp.shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device)\n"
+            "        return _sp.shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device, last)\n"
             + HOOK_OLD)
+
+
+# RAF with --single_template optimizes the reply to start with the bare product
+# name, which continues its JSON prefix.  Under the shared prompt the reply is a
+# numbered list, so the target becomes "1. <Name>" (the same target StealthRank uses).
+RAF_T_OLD = ("        templates_to_use = [\"[TARGET]\"]\n"
+             "        print(f\"\\nUsing single template mode: '[TARGET]'\")\n")
+RAF_T_NEW = ("        templates_to_use = [\"[TARGET]\"]\n"
+             "        from experiment import shared_prompt as _sp            # GEO-Bench revision A1\n"
+             "        if _sp.active():\n"
+             "            templates_to_use = [\"1. [TARGET]\"]\n"
+             "        print(f\"\\nUsing single template mode: {templates_to_use[0]!r}\")\n")
+
+
+# the hook as first released (without `last`), upgraded in place
+HOOK_V1 = HOOK_NEW.replace("mode, device, last)", "mode, device)")
 
 
 def apply(check: bool) -> int:
     rc = 0
+    mp = B / "RAF" / "experiment" / "main.py"
+    if mp.exists():
+        ms = mp.read_text()
+        if RAF_T_NEW in ms:
+            print(f"[ok]   {mp}")
+        elif RAF_T_OLD in ms:
+            if check:
+                print(f"[todo] {mp}"); rc = 1
+            else:
+                mp.write_text(ms.replace(RAF_T_OLD, RAF_T_NEW)); print(f"[patch] {mp}")
+        else:
+            print(f"[FAIL] {mp}: single-template anchor not found"); rc = 2
     for br in ("Stealth-Rank", "RAF"):
         d = B / br / "experiment"
         if not d.exists():
@@ -119,7 +153,7 @@ def apply(check: bool) -> int:
         else:
             sp.write_text(SHARED_PROMPT); print(f"[write] {sp}")
         pp = d / "process.py"
-        s = pp.read_text()
+        s = pp.read_text().replace(HOOK_V1, HOOK_OLD)
         if HOOK_NEW in s:
             print(f"[ok]   {pp}")
         elif HOOK_OLD in s and s.count(HOOK_OLD) == 1:

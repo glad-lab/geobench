@@ -30,7 +30,8 @@ GROUP_LABEL = {"white_box_gradient": "White-box (gradients)", "black_box_adversa
 
 
 def build(ranker: str, split: str, n_boot: int, fpr: float) -> pd.DataFrame:
-    df = load_ranker(ranker)
+    df = load_ranker(ranker, revision=True)
+    df = df[~df.variant.str.contains("__lvl")]
     if df.empty:
         raise SystemExit(f"no per-instance results for {ranker}")
     if split != "all":

@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .config import PAPER_DATASETS, REPO_ROOT, RESULTS_ROOT
+from .config import PAPER_DATASETS, REPO_ROOT, RESULTS_ROOT, is_revision_variant
 
 OUT = RESULTS_ROOT / "reanalysis"
 JUDGE_DIR = RESULTS_ROOT / "detect" / "judge" / "Qwen_Qwen2.5-14B-Instruct"
@@ -78,10 +78,13 @@ def variant_of(path: Path, frame: pd.DataFrame) -> str:
     return path.stem if "__" in path.stem else str(frame.method.iloc[0])
 
 
-def load_ranker(ranker: str) -> pd.DataFrame:
+def load_ranker(ranker: str, revision: bool = False) -> pd.DataFrame:
+    """Per-target rows of every variant; revision files only when asked for."""
     d = RESULTS_ROOT / "per_instance" / ranker
     frames = []
     for p in sorted(d.glob("*.csv")):
+        if p.stem.startswith("_") or (not revision and is_revision_variant(p.stem)):
+            continue
         f = pd.read_csv(p)
         if f.empty:
             continue
@@ -469,7 +472,8 @@ def main():
     ap.add_argument("--fpr", nargs="*", type=float, default=[0.05, 0.10])
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    rankers = a.rankers or sorted(p.name for p in (RESULTS_ROOT / "per_instance").iterdir() if p.is_dir())
+    rankers = a.rankers or sorted(p.name for p in (RESULTS_ROOT / "per_instance").iterdir()
+                                if p.is_dir() and "__" not in p.name)      # "<ranker>__..." = revision runs
     llm_rankers = [r for r in rankers if not r.startswith("bge")]
     adv, clean = load_judge()
 

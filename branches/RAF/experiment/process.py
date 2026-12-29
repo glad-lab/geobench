@@ -27,7 +27,7 @@ def process_headtail(tokenizer, system_prompt, product_list, user_msg, target_pr
     # since it might shuffle the product list, we need to find the index of the target product
     from experiment import shared_prompt as _sp            # GEO-Bench revision A1
     if _sp.active():
-        return _sp.shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device)
+        return _sp.shared_headtail(tokenizer, product_list, user_msg, target_product, batch_size, mode, device, last)
     product_names = [product['Name'] for product in product_list]
     target_product_idx = product_names.index(target_product)
 

@@ -134,13 +134,13 @@ def kendall(a, b) -> float:
 
 
 def run(instances: pd.DataFrame, ranker: BaseRanker, defended: DefendedRanker, K: int, seed: int, out_path: Path,
-        cost_rows: List[dict]):
+        cost_rows: List[dict], clean_cache: Optional[Dict[str, dict]] = None):
     rows, done = [], set()
     if out_path.exists():
         prev = pd.read_csv(out_path, keep_default_na=False)
         rows = prev.to_dict("records")
         done = {(r["dataset"], str(r["category"]), int(r["target_idx"])) for r in rows}
-    clean_cache: Dict[str, dict] = {}
+    clean_cache = {} if clean_cache is None else clean_cache      # shared across methods
     for r in instances.to_dict("records"):
         key = (r["dataset"], str(r["category"]), int(r["target_idx"]))
         if key in done:
@@ -208,6 +208,7 @@ def main():
     ap.add_argument("--subset", type=Path, default=None)
     ap.add_argument("--datasets", nargs="*", default=None)
     ap.add_argument("--batch-size", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=None, help="debug: only the first N targets per file")
     a = ap.parse_args()
     if a.cmd == "cost":
         t = cost_table(a.ranker)
@@ -234,6 +235,7 @@ def main():
     out_dir = RESULTS_ROOT / "per_instance" / f"{a.ranker}__def-{a.defense}"
     out_dir.mkdir(parents=True, exist_ok=True)
     cost_rows: List[dict] = []
+    clean_cache: Dict[str, dict] = {}
     for p in a.instances:
         df = pd.read_csv(p, keep_default_na=False)
         method = p.stem if "__" in p.stem else str(df.method.iloc[0])
@@ -242,9 +244,11 @@ def main():
             df = df[df.dataset.isin(a.datasets)]
         if a.subset:
             df = filter_subset(df, a.subset)
+        if a.limit:
+            df = df.head(a.limit)
         if df.empty:
             continue
-        run(df, ranker, defended, a.K, a.seed, out_dir / f"{method}.csv", cost_rows)
+        run(df, ranker, defended, a.K, a.seed, out_dir / f"{method}.csv", cost_rows, clean_cache)
     if cost_rows:
         cp = out_dir / "_clean_cost.csv"
         prev = pd.read_csv(cp) if cp.exists() else pd.DataFrame()
