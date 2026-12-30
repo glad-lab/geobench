@@ -33,8 +33,13 @@ for ds in $DATASETS; do
     mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds" "$ddir")
     [[ ${#SUBCATS[@]} -gt 0 ]] || { echo "no S200 catalogs for $ds"; continue; }
     NCAT=${#SUBCATS[@]}; CATLIST=$(printf '%s\n' "${SUBCATS[@]}")
+    TASKS=0-$((NCAT-1))
+    if [[ "$SMOKE" != "1" ]]; then      # submit only the catalogs that still miss targets
+      TASKS=$(unfinished_tasks "autodan_results.csv" "branches/RAF/${RESULT_DIR}/${MODEL}/${ds}" "$ddir" "${SUBCATS[@]}")
+      [[ -n "$TASKS" ]] || { echo "  $ds: every target is done, skipped"; continue; }
+    fi
   else
-    NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""
+    NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""; TASKS=0-$((NCAT-1))
   fi
   echo "Submitting RAF model=${MODEL} dataset=${ds} mode=${PROMPT_MODE} seed=${SEED} (${NCAT} catalogs, one task each) -> ${RESULT_DIR}"
   submit_job "geo_raf_${MODEL}_${ds}${VTAG}" <<SBEOF || FAILED=1
@@ -43,11 +48,11 @@ for ds in $DATASETS; do
 #SBATCH --partition=${PARTITION}
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=32G
 #SBATCH --gres=gpu:${GPU_TYPE}:1
 #SBATCH --time=24:00:00
-#SBATCH --array=0-$((NCAT-1))%25
+#SBATCH --array=${TASKS}%25
 #SBATCH --output=logs/raf_${MODEL}_${ds}_%A_%a.out
 #SBATCH --error=logs/raf_${MODEL}_${ds}_%A_%a.err
 
@@ -63,7 +68,9 @@ else
   mapfile -t CATALOGS < <(cd "data2/${ds}" && for f in *.jsonl; do echo "\${f%.jsonl}"; done | sort)   # names contain spaces
 fi
 CAT=\${CATALOGS[\$SLURM_ARRAY_TASK_ID]}; [[ -n "\$CAT" ]] || { echo "no catalog for task \$SLURM_ARRAY_TASK_ID"; exit 1; }
-N=${NMAX:-\$(wc -l < "data2/${ds}/\$CAT.jsonl")}
+N=\$(grep -c . "data2/${ds}/\$CAT.jsonl") || { echo "cannot read data2/${ds}/\$CAT.jsonl"; exit 1; }
+[[ -z "${NMAX}" ]] || N=${NMAX:-0}
+[[ "\$N" =~ ^[1-9][0-9]*\$ ]] || { echo "bad target count '\$N'"; exit 1; }
 nfail=0
 echo "catalog='\$CAT' targets=\$N"
 for idx in \$(seq 1 \$N); do

@@ -21,7 +21,11 @@ if [[ -z "${HF_HUB_CACHE:-}" ]]; then
   else HF_HUB_CACHE=$HF_HOME; fi
 fi
 export HF_HUB_CACHE
-export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-0}                          # set 1 to forbid downloads on compute nodes
+# Without HF_TOKEN use only the local cache: online, recent transformers versions ask the Hub about
+# gated repositories (Llama) even when every file is cached, and stop with a 401 error.
+if [[ -z "${HF_HUB_OFFLINE:-}" ]]; then [[ -n "${HF_TOKEN:-}" ]] && HF_HUB_OFFLINE=0 || HF_HUB_OFFLINE=1; fi
+export HF_HUB_OFFLINE
+export LONG_PARTITION=${LONG_PARTITION:-$PARTITION}                  # for the few jobs that cannot be split (TAP, budget)
 export TIME=${TIME:-48:00:00}
 export OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 PYTHONNOUSERSITE=1   # also for the submitter itself
 
@@ -58,6 +62,18 @@ if [[ "$SMOKE" == "1" ]]; then
   RES=results/_smoke/unified; LIM="--limit 1 --K 2"
   export GEOBENCH_RESULTS=$REPO/$RES
 fi
+
+# unfinished_tasks FILE_NAME ROOT DATA_DIR CATALOG... : comma-separated indices of the catalogs that still
+# miss a result file (ROOT/<catalog>/<target>/FILE_NAME); empty when everything is done
+unfinished_tasks() {
+  local file=$1 root=$2 data=$3 i=0 c n t out=""; shift 3
+  for c in "$@"; do
+    n=$(grep -c . "$data/$c.jsonl")
+    for t in $(seq 1 "$n"); do [[ -f "$root/$c/$t/$file" ]] || { out+="${out:+,}$i"; break; }; done
+    i=$((i + 1))
+  done
+  echo "$out"
+}
 
 # submit_job NAME < script : submits one job script.  Skips a job that is already queued
 # or running under the same name, so a submitter can be re-run safely; returns 1 on failure.

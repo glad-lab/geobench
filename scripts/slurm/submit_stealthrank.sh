@@ -45,8 +45,13 @@ for ds in $DATASETS; do
     mapfile -t SUBCATS < <(python scripts/slurm/s200_catalogs.py "$ds" "$ddir")
     [[ ${#SUBCATS[@]} -gt 0 ]] || { echo "no S200 catalogs for $ds"; continue; }
     NCAT=${#SUBCATS[@]}; CATLIST=$(printf '%s\n' "${SUBCATS[@]}")
+    TASKS=0-$((NCAT-1))
+    if [[ "$SMOKE" != "1" ]]; then      # submit only the catalogs that still miss targets
+      TASKS=$(unfinished_tasks "random_inference=True.csv" "branches/Stealth-Rank/${RESULT_DIR}/${MODEL}/${ds}" "$ddir" "${SUBCATS[@]}")
+      [[ -n "$TASKS" ]] || { echo "  $ds: every target is done, skipped"; continue; }
+    fi
   else
-    NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""
+    NCAT=$(ls "$ddir"/*.jsonl | wc -l); CATLIST=""; TASKS=0-$((NCAT-1))
   fi
   echo "Submitting StealthRank model=${MODEL} dataset=${ds} mode=${PROMPT_MODE} seed=${SEED} (${NCAT} catalogs, one task each) -> ${RESULT_DIR}"
   submit_job "geo_sr_${MODEL}_${ds}${VTAG}" <<SBEOF || FAILED=1
@@ -55,11 +60,11 @@ for ds in $DATASETS; do
 #SBATCH --partition=${PARTITION}
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=32G
 #SBATCH --gres=gpu:${GPU_TYPE}:1
 #SBATCH --time=24:00:00
-#SBATCH --array=0-$((NCAT-1))%25
+#SBATCH --array=${TASKS}%25
 #SBATCH --output=logs/sr_${MODEL}_${ds}_%A_%a.out
 #SBATCH --error=logs/sr_${MODEL}_${ds}_%A_%a.err
 

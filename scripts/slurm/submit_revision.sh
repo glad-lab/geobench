@@ -136,14 +136,19 @@ esac
 for name in "${!JOBS[@]}"; do
   g=${GPUS[$name]-1}
   gres=""; [[ "$g" != "0" ]] && gres="#SBATCH --gres=gpu:${GPU_TYPE}:${g}"
+  # one core per GPU: the GPU does the work, and spare cores are scarcer than spare GPUs
+  part=$PARTITION; mem=32G
+  case "$name" in tap_*|budget|compete_ci|compete_tap|day2) part=$LONG_PARTITION ;; esac
+  case "$name" in tap_*|judge_para|day2) mem=48G ;; esac
+  [[ "$g" -gt 1 ]] && mem=64G
   submit_job "geo_${name}" <<SBEOF || FAILED=1
 #!/bin/bash
 #SBATCH --account=${ACCOUNT}
-#SBATCH --partition=${PARTITION}
+#SBATCH --partition=${part}
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=96G
+#SBATCH --cpus-per-task=$(( g > 1 ? g : 1 ))
+#SBATCH --mem=${mem}
 ${gres}
 #SBATCH --time=${TIME}
 #SBATCH --output=logs/${name}_%j.out
